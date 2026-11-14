@@ -22,8 +22,9 @@ The key words "must", "must not", "should", and "may" are used as RFC 2119 descr
 - **ES256** is ECDSA over P-256 with SHA-256, as RFC 7518 §3.4 describes. The signature is 64 bytes:
   the 32-byte big-endian `r`, then the 32-byte big-endian `s`.
 
-A device must derive ECDSA nonces deterministically, as RFC 6979 describes. The server cannot check
-this. It keeps the key safe when the device's random source is weak.
+A device must draw each ECDSA nonce from a cryptographically secure random number generator, or
+derive it deterministically as RFC 6979 describes. A biased or repeated nonce reveals the private
+key. The server cannot check this.
 
 ## Device name
 
