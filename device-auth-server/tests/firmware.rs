@@ -3,7 +3,7 @@ use device_auth_server::{claimed_device, parse_registration, verify_request};
 use {embassy_crypto_rand as _, embassy_crypto_rustcrypto as _};
 
 fn key() -> SigningKey {
-    SigningKey::from_bytes(&[5; 32]).unwrap()
+    SigningKey::from_bytes(&[5; 48]).unwrap()
 }
 
 fn token(counter: u64, method: &str, path: &str) -> String {

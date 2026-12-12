@@ -15,8 +15,8 @@ pub const CODE_LEN: usize = 10;
 
 pub const NAME_MAX_LEN: usize = 32;
 
-/// Length of an uncompressed SEC1 P-256 public key.
-pub const PUBLIC_KEY_LEN: usize = 65;
+/// Length of an uncompressed SEC1 P-384 public key.
+pub const PUBLIC_KEY_LEN: usize = 97;
 
 pub const CODE_MAC_LEN: usize = 32;
 
@@ -62,7 +62,7 @@ impl fmt::Display for Code {
 
 /// HMAC-SHA256 over `public_key`, keyed with the canonical code's ASCII bytes.
 ///
-/// `public_key` is the uncompressed SEC1 point: `0x04`, then the 32-byte `x` and `y`.
+/// `public_key` is the uncompressed SEC1 point: `0x04`, then the 48-byte `x` and `y`.
 pub fn code_mac(code: &Code, public_key: &[u8; PUBLIC_KEY_LEN]) -> [u8; CODE_MAC_LEN] {
     mac(code, public_key).finalize().into_bytes().into()
 }
@@ -87,9 +87,9 @@ fn mac(code: &Code, public_key: &[u8; PUBLIC_KEY_LEN]) -> Hmac<Sha256> {
 mod tests {
     use super::*;
 
-    // The P-256 public key of the scalar 32 bytes of 0x01.
-    const PUBLIC_KEY: &str = "046ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594ca163c4f753a55bf01dc53f6c0b0c7eee78b40c6ff7d25a96e2282b989cef71c144a";
-    const MAC: &str = "e01fa59c548b165d92e9c59607121d25f69ee5079303a3ee829bc0dcb4acc36e";
+    // The P-384 public key of the scalar 48 bytes of 0x01.
+    const PUBLIC_KEY: &str = "0443e3af2a0db9086750976877650f426d2157a45e10de646ff857198b226df0d4b2243408e03ba711d9c34c51cb344413dd12e3cea20d5112f06b0831d2ea139ba34061f8310e9744fd18d915ef34f6f2c670e34c63eeb80bcc613ecb91f2c196";
+    const MAC: &str = "6aa2024f65b5ec02dd7bf5671cc14fe575caa956c02661b4cb734ca49e035330";
 
     fn hex<const N: usize>(text: &str) -> [u8; N] {
         let mut bytes = [0; N];

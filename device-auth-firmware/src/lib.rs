@@ -6,8 +6,8 @@ use device_auth_core::code_mac;
 pub use device_auth_core::{
     ALPHABET, CODE_LEN, COUNTER_HEADER, Code, NAME_MAX_LEN, PUBLIC_KEY_LEN, valid_name,
 };
-use embassy_crypto::Sha256;
-pub use embassy_crypto::p256::SigningKey;
+use embassy_crypto::Sha384;
+pub use embassy_crypto::p384::SigningKey;
 
 /// Normalizes a code a person typed: drops `-` and spaces, reads `O` as `0` and `I` or `L` as
 /// `1`, and upper-cases letters. Returns `None` when another character is outside [`ALPHABET`]
@@ -56,7 +56,7 @@ impl Counter {
     }
 }
 
-/// Writes the registration body to `out`: a compact ES256 JWS carrying `key`'s public key as
+/// Writes the registration body to `out`: a compact ES384 JWS carrying `key`'s public key as
 /// `jwk`, `name`, and the `code_mac` proving knowledge of `code`.
 ///
 /// `name` should satisfy [`valid_name`]. The server refuses any other name. Fails only when
@@ -68,15 +68,15 @@ pub fn registration(
     out: &mut impl Write,
 ) -> fmt::Result {
     let public_key: [u8; PUBLIC_KEY_LEN] = key.verifying_key().map_err(|_| fmt::Error)?.to_sec1();
-    // SEC1 uncompressed: 0x04, then the 32-byte x and y coordinates.
-    let (x, y) = public_key[1..].split_at(32);
+    // SEC1 uncompressed: 0x04, then the 48-byte x and y coordinates.
+    let (x, y) = public_key[1..].split_at(48);
 
     jws(
         key,
         out,
         |header| {
             header
-                .write_str(r#"{"alg":"ES256","typ":"JWT","jwk":{"kty":"EC","crv":"P-256","x":""#)?;
+                .write_str(r#"{"alg":"ES384","typ":"JWT","jwk":{"kty":"EC","crv":"P-384","x":""#)?;
             base64url(x, header)?;
             header.write_str(r#"","y":""#)?;
             base64url(y, header)?;
@@ -92,7 +92,7 @@ pub fn registration(
     )
 }
 
-/// Writes a request token to `out`: a compact ES256 JWS with `sub`, `jti`, `htm`, and `htu`.
+/// Writes a request token to `out`: a compact ES384 JWS with `sub`, `jti`, `htm`, and `htu`.
 ///
 /// `path` is the path and query exactly as the server receives them. Any `method` and `path`
 /// give valid JSON, because string values are escaped. Fails only when `out` fails, and the
@@ -108,7 +108,7 @@ pub fn request_token(
     jws(
         key,
         out,
-        |header| header.write_str(r#"{"alg":"ES256","typ":"JWT"}"#),
+        |header| header.write_str(r#"{"alg":"ES384","typ":"JWT"}"#),
         |claims| {
             claims.write_str(r#"{"sub":"#)?;
             json_string(name, claims)?;
@@ -130,7 +130,7 @@ fn jws(
 ) -> fmt::Result {
     let mut input = SigningInput {
         out,
-        digest: Sha256::new(),
+        digest: Sha384::new(),
     };
     let mut part = Base64Url::new(&mut input);
     header(&mut part)?;
@@ -141,7 +141,7 @@ fn jws(
     part.finish()?;
 
     // The ECDSA driver draws the nonce from the random number generator. The JWS form of an
-    // ES256 signature is r ‖ s.
+    // ES384 signature is r ‖ s.
     let signature = key
         .sign_prehash(&input.digest.finalize())
         .map_err(|_| fmt::Error)?;
@@ -151,7 +151,7 @@ fn jws(
 
 struct SigningInput<'a, W> {
     out: &'a mut W,
-    digest: Sha256,
+    digest: Sha384,
 }
 
 impl<W: Write> Write for SigningInput<'_, W> {
@@ -240,7 +240,7 @@ impl<W: Write> Write for Base64Url<W> {
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use embassy_crypto::p256::Signature;
+    use embassy_crypto::p384::Signature;
     use {embassy_crypto_rand as _, embassy_crypto_rustcrypto as _};
 
     use super::*;
@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn key() -> SigningKey {
-        SigningKey::from_bytes(&[1; 32]).unwrap()
+        SigningKey::from_bytes(&[1; 48]).unwrap()
     }
 
     fn token(name: &str, counter: u64, method: &str, path: &str) -> String {
@@ -303,7 +303,7 @@ mod tests {
         key()
             .verifying_key()
             .unwrap()
-            .verify_prehash(&Sha256::digest(input.as_bytes()), &signature)
+            .verify_prehash(&Sha384::digest(input.as_bytes()), &signature)
             .unwrap();
     }
 
@@ -373,13 +373,13 @@ mod tests {
         let (header, claims, signature) = parts(&token);
         assert_eq!(
             header,
-            r#"{"alg":"ES256","typ":"JWT","jwk":{"kty":"EC","crv":"P-256","x":"b_A7lJJBzh2t1DUZ5pYOCoW0GmmgXDKBA6orzhWUyhY","y":"PE91OlW_AdxT9sCwx-7ni0DG_30lqW4igrmJzvccFEo"}}"#
+            r#"{"alg":"ES384","typ":"JWT","jwk":{"kty":"EC","crv":"P-384","x":"Q-OvKg25CGdQl2h3ZQ9CbSFXpF4Q3mRv-FcZiyJt8NSyJDQI4DunEdnDTFHLNEQT","y":"3RLjzqINURLwawgx0uoTm6NAYfgxDpdE_RjZFe809vLGcONMY-64C8xhPsuR8sGW"}}"#
         );
         assert_eq!(
             claims,
-            r#"{"name":"kitchen","code_mac":"4B-lnFSLFl2S6cWWBxIdJfae5QeTA6PugpvA3LSsw24"}"#
+            r#"{"name":"kitchen","code_mac":"aqICT2W17ALde_VnHMFP5XXKqVbAJmG0y3NMpJ4DUzA"}"#
         );
-        assert_eq!(signature.len(), 64);
+        assert_eq!(signature.len(), 96);
         assert_signed_by_key(&token);
     }
 
@@ -387,7 +387,7 @@ mod tests {
     fn request_token_carries_the_claims_in_order() {
         let token = token("kitchen", 42, "GET", "/items?page=2");
         let (header, claims, _) = parts(&token);
-        assert_eq!(header, r#"{"alg":"ES256","typ":"JWT"}"#);
+        assert_eq!(header, r#"{"alg":"ES384","typ":"JWT"}"#);
         assert_eq!(
             claims,
             r#"{"sub":"kitchen","jti":"42","htm":"GET","htu":"/items?page=2"}"#
