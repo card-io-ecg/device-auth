@@ -1,10 +1,10 @@
 device-auth
 ===========
 
-Device pairing with a one-time code, and requests signed by the device's own P-256 key.
+Device pairing with a one-time code, and requests signed by the device's own P-384 key.
 
 A device generates a key pair and registers its public key with a pairing code issued by the server.
-Each later request carries an `ES256` JWT bound to the request method, path, and a per-route counter,
+Each later request carries an `ES384` JWT bound to the request method, path, and a per-route counter,
 so a captured request cannot be replayed. The server holds no secret that can sign as a device.
 
 | Crate | Side | Target |

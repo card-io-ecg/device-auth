@@ -1,7 +1,7 @@
 Device auth protocol
 ====================
 
-A device registers its own P-256 public key with a one-time pairing code, and then signs each
+A device registers its own P-384 public key with a one-time pairing code, and then signs each
 request with that key. The server stores only public keys, so nothing it holds can sign as a device.
 
 This document is the normative wire format. `device-auth-firmware` produces it and
@@ -14,16 +14,17 @@ The key words "must", "must not", "should", and "may" are used as RFC 2119 descr
 
 - **base64url** is RFC 4648 §5 base64url without `=` padding.
 - **JSON** is RFC 8259, encoded as UTF-8.
-- **Public key** is the 65-byte uncompressed SEC1 encoding of a P-256 point: `0x04`, then the
-  32-byte big-endian `x` coordinate, then the 32-byte big-endian `y` coordinate.
+- **Public key** is the 97-byte uncompressed SEC1 encoding of a P-384 point: `0x04`, then the
+  48-byte big-endian `x` coordinate, then the 48-byte big-endian `y` coordinate.
 - **JWS** is the RFC 7515 compact serialization: `base64url(header) "." base64url(payload) "."
   base64url(signature)`. The signing input is the ASCII bytes of
   `base64url(header) "." base64url(payload)`.
-- **ES256** is ECDSA over P-256 with SHA-256, as RFC 7518 §3.4 describes. The signature is 64 bytes:
-  the 32-byte big-endian `r`, then the 32-byte big-endian `s`.
+- **ES384** is ECDSA over P-384 with SHA-384, as RFC 7518 §3.4 describes. The signature is 96 bytes:
+  the 48-byte big-endian `r`, then the 48-byte big-endian `s`.
 
-A device must derive ECDSA nonces deterministically, as RFC 6979 describes. The server cannot check
-this. It keeps the key safe when the device's random source is weak.
+A device must draw each ECDSA nonce from a cryptographically secure random number generator, or
+derive it deterministically as RFC 6979 describes. A biased or repeated nonce reveals the private
+key. The server cannot check this.
 
 ## Device name
 
@@ -63,17 +64,17 @@ because it needs the code to check `code_mac`.
 
 ## Registration
 
-The device generates a P-256 key pair and keeps the private key. It sends a JWS signed with that
+The device generates a P-384 key pair and keeps the private key. It sends a JWS signed with that
 private key. Over HTTP the device sends the JWS as the request body with
 `Content-Type: application/jwt`.
 
 Header:
 
 ```json
-{"alg":"ES256","typ":"JWT","jwk":{"kty":"EC","crv":"P-256","x":"…","y":"…"}}
+{"alg":"ES384","typ":"JWT","jwk":{"kty":"EC","crv":"P-384","x":"…","y":"…"}}
 ```
 
-`x` and `y` are the base64url encodings of the 32-byte coordinates of the device's public key.
+`x` and `y` are the base64url encodings of the 48-byte coordinates of the device's public key.
 
 Payload:
 
@@ -84,16 +85,16 @@ Payload:
 | Claim | Value |
 |---|---|
 | `name` | The device name the device chooses |
-| `code_mac` | base64url of HMAC-SHA256 over the 65-byte public key, keyed with the ASCII bytes of the canonical code |
+| `code_mac` | base64url of HMAC-SHA256 over the 97-byte public key, keyed with the ASCII bytes of the canonical code |
 
-The signature is ES256 over the signing input, made with the private key that belongs to `jwk`.
+The signature is ES384 over the signing input, made with the private key that belongs to `jwk`.
 
 ### Server checks
 
 The server accepts a registration when all of these hold:
 
-1. The header is readable, `alg` is `ES256`, and `jwk` is an EC key on P-256 whose `x` and `y` each
-   decode to 32 bytes and form a point on the curve.
+1. The header is readable, `alg` is `ES384`, and `jwk` is an EC key on P-384 whose `x` and `y` each
+   decode to 48 bytes and form a point on the curve.
 2. `name` is a JSON string and a valid device name. `code_mac` is a JSON string that decodes to
    32 bytes.
 3. The signature verifies with the key in `jwk`.
@@ -111,13 +112,13 @@ to guess a 50-bit code within its lifetime to redirect it to another key.
 
 | Input | Value |
 |---|---|
-| Private key scalar | 32 bytes of `0x01` |
-| Public key | `046ff03b949241ce1dadd43519e6960e0a85b41a69a05c328103aa2bce1594ca163c4f753a55bf01dc53f6c0b0c7eee78b40c6ff7d25a96e2282b989cef71c144a` |
-| `jwk` `x` | `b_A7lJJBzh2t1DUZ5pYOCoW0GmmgXDKBA6orzhWUyhY` |
-| `jwk` `y` | `PE91OlW_AdxT9sCwx-7ni0DG_30lqW4igrmJzvccFEo` |
+| Private key scalar | 48 bytes of `0x01` |
+| Public key | `0443e3af2a0db9086750976877650f426d2157a45e10de646ff857198b226df0d4b2243408e03ba711d9c34c51cb344413dd12e3cea20d5112f06b0831d2ea139ba34061f8310e9744fd18d915ef34f6f2c670e34c63eeb80bcc613ecb91f2c196` |
+| `jwk` `x` | `Q-OvKg25CGdQl2h3ZQ9CbSFXpF4Q3mRv-FcZiyJt8NSyJDQI4DunEdnDTFHLNEQT` |
+| `jwk` `y` | `3RLjzqINURLwawgx0uoTm6NAYfgxDpdE_RjZFe809vLGcONMY-64C8xhPsuR8sGW` |
 | Canonical code | `7KQ2MX9D4F` |
-| HMAC-SHA256 | `e01fa59c548b165d92e9c59607121d25f69ee5079303a3ee829bc0dcb4acc36e` |
-| `code_mac` | `4B-lnFSLFl2S6cWWBxIdJfae5QeTA6PugpvA3LSsw24` |
+| HMAC-SHA256 | `6aa2024f65b5ec02dd7bf5671cc14fe575caa956c02661b4cb734ca49e035330` |
+| `code_mac` | `aqICT2W17ALde_VnHMFP5XXKqVbAJmG0y3NMpJ4DUzA` |
 
 ## Request token
 
@@ -127,7 +128,7 @@ it as `Authorization: Bearer {token}`.
 Header:
 
 ```json
-{"alg":"ES256","typ":"JWT"}
+{"alg":"ES384","typ":"JWT"}
 ```
 
 Payload, with each claim required and each a JSON string:
@@ -139,7 +140,7 @@ Payload, with each claim required and each a JSON string:
 | `htm` | The request method, such as `GET` |
 | `htu` | The request path and query, exactly as the server receives them, such as `/items?page=2` |
 
-The signature is ES256 over the signing input, made with the device's registered key.
+The signature is ES384 over the signing input, made with the device's registered key.
 
 The device writes the claims in the order above. String values are JSON-escaped: `"` becomes
 `\"`, `\` becomes `\\`, and each character from U+0000 to U+001F becomes `\u00` followed by two
@@ -154,7 +155,8 @@ server checks no time.
 The server accepts a request token when all of these hold:
 
 1. `sub` is readable from the unverified payload and is a registered device name.
-2. `alg` is `ES256`, and the signature verifies with that device's public key.
+2. `alg` is `ES384`, and the signature verifies with that device's public key. A device registered
+   with a P-256 key signs with `ES256` instead, as **P-256 devices** describes.
 3. `jti`, `htm`, and `htu` are present and are JSON strings. `jti` is in range and has the decimal
    form above.
 4. `htm` equals the request method, and `htu` equals the request path and query as the server
@@ -164,6 +166,14 @@ The server accepts a request token when all of these hold:
 
 A failure in steps 1 to 4 is a **rejected request**. A failure in step 5 alone is a
 **stale counter**.
+
+### P-256 devices
+
+Devices registered before this protocol moved to P-384 hold a P-256 key. Their stored public key
+is the 65-byte uncompressed SEC1 encoding of a P-256 point, and their request tokens use `ES256`:
+ECDSA over P-256 with SHA-256, with the 64-byte signature `r ‖ s` of two 32-byte values. A server
+may keep verifying their request tokens. It picks the algorithm from the length of the stored key,
+and accepts no other algorithm for that key. A new registration is always P-384.
 
 ## Counters
 

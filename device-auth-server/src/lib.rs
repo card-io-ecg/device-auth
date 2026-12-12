@@ -9,7 +9,10 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use rand_core::CryptoRngCore;
 use serde::Deserialize;
 
-const COORDINATE_LEN: usize = 32;
+const COORDINATE_LEN: usize = 48;
+
+// Devices that registered before the move to P-384 keep a P-256 key.
+const P256_PUBLIC_KEY_LEN: usize = 65;
 
 /// Draws a canonical pairing code from `rng`. Show it to a person through its `Display` form,
 /// and store [`Code::as_str`] until the code is used or expires.
@@ -25,7 +28,7 @@ pub fn new_code(rng: &mut impl CryptoRngCore) -> Code {
 pub struct Registration {
     /// Satisfies [`valid_name`].
     pub name: String,
-    /// The uncompressed SEC1 point: `0x04`, then the 32-byte `x` and `y`.
+    /// The uncompressed SEC1 P-384 point: `0x04`, then the 48-byte `x` and `y`.
     pub public_key: [u8; PUBLIC_KEY_LEN],
     code_mac: [u8; CODE_MAC_LEN],
 }
@@ -49,19 +52,19 @@ impl Registration {
 pub enum RegistrationError {
     /// The header is unreadable.
     Header,
-    /// `alg` is not ES256.
+    /// `alg` is not ES384.
     Algorithm,
     /// The header has no `jwk`.
     MissingJwk,
     /// `jwk` is not an EC key.
     JwkType,
-    /// `jwk` is not on P-256.
+    /// `jwk` is not on P-384.
     JwkCurve,
-    /// `jwk` `x` is not 32 bytes of base64url.
+    /// `jwk` `x` is not 48 bytes of base64url.
     JwkX,
-    /// `jwk` `y` is not 32 bytes of base64url.
+    /// `jwk` `y` is not 48 bytes of base64url.
     JwkY,
-    /// `jwk` is not a P-256 point.
+    /// `jwk` is not a P-384 point.
     JwkPoint,
     /// `name` or `code_mac` is missing.
     Claims,
@@ -79,7 +82,7 @@ pub enum RegistrationError {
 pub enum RequestError {
     /// `sub` is missing or not a device name.
     Subject,
-    /// The public key is not a P-256 point.
+    /// The public key is not a P-256 or P-384 point.
     Key,
     /// The token or its signature is invalid.
     Token,
@@ -117,14 +120,14 @@ pub fn parse_registration(token: &str) -> Result<Registration, RegistrationError
     use RegistrationError as E;
 
     let header = jsonwebtoken::decode_header(token).map_err(|_| E::Header)?;
-    if header.alg != Algorithm::ES256 {
+    if header.alg != Algorithm::ES384 {
         return Err(E::Algorithm);
     }
     let jwk = header.jwk.ok_or(E::MissingJwk)?;
     let AlgorithmParameters::EllipticCurve(params) = &jwk.algorithm else {
         return Err(E::JwkType);
     };
-    if params.curve != EllipticCurve::P256 {
+    if params.curve != EllipticCurve::P384 {
         return Err(E::JwkCurve);
     }
     let x = coordinate(&params.x).ok_or(E::JwkX)?;
@@ -133,7 +136,7 @@ pub fn parse_registration(token: &str) -> Result<Registration, RegistrationError
     public_key[0] = 0x04;
     public_key[1..=COORDINATE_LEN].copy_from_slice(&x);
     public_key[1 + COORDINATE_LEN..].copy_from_slice(&y);
-    let key = decoding_key(&public_key).ok_or(E::JwkPoint)?;
+    let (key, algorithm) = decoding_key(&public_key).ok_or(E::JwkPoint)?;
 
     let claims: RegistrationClaims =
         jsonwebtoken::dangerous::insecure_decode_claims(token).map_err(|_| E::Claims)?;
@@ -146,7 +149,7 @@ pub fn parse_registration(token: &str) -> Result<Registration, RegistrationError
         .and_then(|mac| mac.try_into().ok())
         .ok_or(E::CodeMac)?;
 
-    jsonwebtoken::decode::<RegistrationClaims>(token, &key, &validation())
+    jsonwebtoken::decode::<RegistrationClaims>(token, &key, &validation(algorithm))
         .map_err(|_| E::Signature)?;
     Ok(Registration {
         name: claims.name,
@@ -169,8 +172,9 @@ pub fn claimed_device(token: &str) -> Result<String, RequestError> {
 
 /// Verifies a request token against the device's stored `public_key` and returns its `jti`.
 ///
-/// `public_key` is the 65-byte uncompressed SEC1 point. `method` and `path_and_query` are
-/// compared with `htm` and `htu` byte for byte. The returned counter is from 1 to
+/// `public_key` is the uncompressed SEC1 point: 97 bytes for P-384, which the token must sign
+/// with ES384, or 65 bytes for P-256, which it must sign with ES256. `method` and
+/// `path_and_query` are compared with `htm` and `htu` byte for byte. The returned counter is from 1 to
 /// 9223372036854775807. The caller accepts it only if it is greater than the stored counter.
 pub fn verify_request(
     token: &str,
@@ -178,8 +182,8 @@ pub fn verify_request(
     method: &str,
     path_and_query: &str,
 ) -> Result<i64, RequestError> {
-    let key = decoding_key(public_key).ok_or(RequestError::Key)?;
-    let claims = jsonwebtoken::decode::<RequestClaims>(token, &key, &validation())
+    let (key, algorithm) = decoding_key(public_key).ok_or(RequestError::Key)?;
+    let claims = jsonwebtoken::decode::<RequestClaims>(token, &key, &validation(algorithm))
         .map_err(|_| RequestError::Token)?
         .claims;
     let counter = parse_counter(&claims.jti).ok_or(RequestError::Counter)?;
@@ -192,8 +196,8 @@ pub fn verify_request(
     Ok(counter)
 }
 
-fn validation() -> Validation {
-    let mut validation = Validation::new(Algorithm::ES256);
+fn validation(algorithm: Algorithm) -> Validation {
+    let mut validation = Validation::new(algorithm);
     validation.required_spec_claims.clear();
     validation.validate_exp = false;
     validation.validate_aud = false;
@@ -204,14 +208,24 @@ fn coordinate(encoded: &str) -> Option<[u8; COORDINATE_LEN]> {
     URL_SAFE_NO_PAD.decode(encoded).ok()?.try_into().ok()
 }
 
-fn decoding_key(public_key: &[u8]) -> Option<DecodingKey> {
-    if public_key.len() != PUBLIC_KEY_LEN {
-        return None;
-    }
-    p256::PublicKey::from_sec1_bytes(public_key).ok()?;
-    let x = URL_SAFE_NO_PAD.encode(&public_key[1..=COORDINATE_LEN]);
-    let y = URL_SAFE_NO_PAD.encode(&public_key[1 + COORDINATE_LEN..]);
-    DecodingKey::from_ec_components(&x, &y).ok()
+// The key's curve picks the only algorithm its tokens may use.
+fn decoding_key(public_key: &[u8]) -> Option<(DecodingKey, Algorithm)> {
+    let algorithm = match public_key.len() {
+        PUBLIC_KEY_LEN => {
+            p384::PublicKey::from_sec1_bytes(public_key).ok()?;
+            Algorithm::ES384
+        }
+        P256_PUBLIC_KEY_LEN => {
+            p256::PublicKey::from_sec1_bytes(public_key).ok()?;
+            Algorithm::ES256
+        }
+        _ => return None,
+    };
+    let (x, y) = public_key[1..].split_at((public_key.len() - 1) / 2);
+    let x = URL_SAFE_NO_PAD.encode(x);
+    let y = URL_SAFE_NO_PAD.encode(y);
+    let key = DecodingKey::from_ec_components(&x, &y).ok()?;
+    Some((key, algorithm))
 }
 
 // Decimal with no sign and no leading zeros, from 1 to i64::MAX.
@@ -224,8 +238,8 @@ fn parse_counter(jti: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use p256::ecdsa::signature::Signer;
-    use p256::ecdsa::{Signature, SigningKey};
+    use p384::ecdsa::signature::Signer;
+    use p384::ecdsa::{Signature, SigningKey};
     use rand_core::{CryptoRng, RngCore};
     use serde_json::{Value, json};
 
@@ -260,7 +274,7 @@ mod tests {
     impl CryptoRng for FixedRng<'_> {}
 
     fn key(seed: u8) -> SigningKey {
-        SigningKey::from_bytes(&[seed; 32].into()).unwrap()
+        SigningKey::from_bytes(&[seed; 48].into()).unwrap()
     }
 
     fn public_key(key: &SigningKey) -> [u8; PUBLIC_KEY_LEN] {
@@ -275,24 +289,54 @@ mod tests {
         URL_SAFE_NO_PAD.encode(bytes)
     }
 
-    fn jws(key: &SigningKey, header: &Value, claims: &Value) -> String {
+    fn signed(header: &Value, claims: &Value, sign: impl FnOnce(&[u8]) -> Vec<u8>) -> String {
         let input = format!(
             "{}.{}",
             b64(header.to_string().as_bytes()),
             b64(claims.to_string().as_bytes())
         );
-        let signature: Signature = key.sign(input.as_bytes());
-        format!("{input}.{}", b64(&signature.to_bytes()))
+        let signature = sign(input.as_bytes());
+        format!("{input}.{}", b64(&signature))
+    }
+
+    fn jws(key: &SigningKey, header: &Value, claims: &Value) -> String {
+        signed(header, claims, |input| {
+            let signature: Signature = key.sign(input);
+            signature.to_bytes().to_vec()
+        })
+    }
+
+    fn p256_key() -> p256::ecdsa::SigningKey {
+        p256::ecdsa::SigningKey::from_bytes(&[1; 32].into()).unwrap()
+    }
+
+    fn p256_public_key() -> Vec<u8> {
+        p256_key()
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .to_vec()
+    }
+
+    fn p256_jws(header: &Value, claims: &Value) -> String {
+        signed(header, claims, |input| {
+            let signature: p256::ecdsa::Signature = p256_key().sign(input);
+            signature.to_bytes().to_vec()
+        })
     }
 
     fn jwk(key: &SigningKey) -> Value {
         let point = key.verifying_key().to_encoded_point(false);
-        json!({"kty": "EC", "crv": "P-256", "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap())})
+        json!({"kty": "EC", "crv": "P-384", "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap())})
     }
 
     fn code_mac(code: &str, key: &SigningKey) -> String {
         let code = Code::from_canonical(code).unwrap();
         b64(&device_auth_core::code_mac(&code, &public_key(key)))
+    }
+
+    fn es384() -> Value {
+        json!({"alg": "ES384", "typ": "JWT"})
     }
 
     fn es256() -> Value {
@@ -328,7 +372,7 @@ mod tests {
 
     #[test]
     fn registration_matches_its_code() {
-        let body = registration(&key(3), es256(), registration_claims());
+        let body = registration(&key(3), es384(), registration_claims());
         let parsed = parse_registration(&body).unwrap();
         assert_eq!(parsed.name, "kitchen");
         assert_eq!(parsed.public_key, public_key(&key(3)));
@@ -342,7 +386,7 @@ mod tests {
 
     #[test]
     fn registration_signed_by_another_key_is_unauthorized() {
-        let mut header = es256();
+        let mut header = es384();
         header["jwk"] = jwk(&key(3));
         let body = jws(&key(4), &header, &registration_claims());
         assert_eq!(
@@ -359,7 +403,7 @@ mod tests {
         let with_jwk = |jwk: Value| {
             registration(
                 &key(3),
-                json!({"alg": "ES256", "jwk": jwk}),
+                json!({"alg": "ES384", "jwk": jwk}),
                 registration_claims(),
             )
         };
@@ -367,24 +411,26 @@ mod tests {
         assert_eq!(parse("not a jwt"), E::Header);
         let hs256 = registration(&key(3), json!({"alg": "HS256"}), registration_claims());
         assert_eq!(parse(&hs256), E::Algorithm);
+        let es256 = registration(&key(3), es256(), registration_claims());
+        assert_eq!(parse(&es256), E::Algorithm);
         assert_eq!(
-            parse(&jws(&key(3), &es256(), &registration_claims())),
+            parse(&jws(&key(3), &es384(), &registration_claims())),
             E::MissingJwk
         );
         let oct = json!({"kty": "oct", "k": b64(b"secret")});
         assert_eq!(parse(&with_jwk(oct)), E::JwkType);
 
         let mut wrong_curve = jwk(&key(3));
-        wrong_curve["crv"] = json!("P-384");
+        wrong_curve["crv"] = json!("P-256");
         assert_eq!(parse(&with_jwk(wrong_curve)), E::JwkCurve);
         let mut short_x = jwk(&key(3));
-        short_x["x"] = json!(b64(&[1; 31]));
+        short_x["x"] = json!(b64(&[1; 47]));
         assert_eq!(parse(&with_jwk(short_x)), E::JwkX);
         let mut short_y = jwk(&key(3));
-        short_y["y"] = json!(b64(&[1; 31]));
+        short_y["y"] = json!(b64(&[1; 47]));
         assert_eq!(parse(&with_jwk(short_y)), E::JwkY);
         let mut off_curve = jwk(&key(3));
-        off_curve["y"] = json!(b64(&[1; 32]));
+        off_curve["y"] = json!(b64(&[1; 48]));
         assert_eq!(parse(&with_jwk(off_curve)), E::JwkPoint);
 
         for (claims, fault) in [
@@ -405,7 +451,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                parse(&registration(&key(3), es256(), claims.clone())),
+                parse(&registration(&key(3), es384(), claims.clone())),
                 fault,
                 "{claims}"
             );
@@ -414,28 +460,28 @@ mod tests {
 
     #[test]
     fn signed_request_yields_its_counter() {
-        let token = jws(&key(1), &es256(), &request_claims());
+        let token = jws(&key(1), &es384(), &request_claims());
         assert_eq!(claimed_device(&token).unwrap(), "kitchen-sensor");
         assert_eq!(verify(&token), Ok(42));
 
         let largest = {
             let mut claims = request_claims();
             claims["jti"] = json!("9223372036854775807");
-            jws(&key(1), &es256(), &claims)
+            jws(&key(1), &es384(), &claims)
         };
         assert_eq!(verify(&largest), Ok(i64::MAX));
     }
 
     #[test]
     fn typ_is_not_checked() {
-        let token = jws(&key(1), &json!({"alg": "ES256"}), &request_claims());
+        let token = jws(&key(1), &json!({"alg": "ES384"}), &request_claims());
         assert_eq!(verify(&token), Ok(42));
     }
 
     #[test]
     fn other_keys_and_algorithms_are_rejected() {
         assert_eq!(
-            verify(&jws(&key(2), &es256(), &request_claims())),
+            verify(&jws(&key(2), &es384(), &request_claims())),
             Err(RequestError::Token)
         );
 
@@ -457,9 +503,9 @@ mod tests {
 
     #[test]
     fn stored_key_must_be_a_point() {
-        let token = jws(&key(1), &es256(), &request_claims());
+        let token = jws(&key(1), &es384(), &request_claims());
         let mut off_curve = public_key(&key(1));
-        off_curve[64] ^= 1;
+        off_curve[96] ^= 1;
         assert_eq!(
             verify_request(&token, &off_curve, "GET", PATH),
             Err(RequestError::Key)
@@ -476,12 +522,48 @@ mod tests {
     }
 
     #[test]
+    fn p256_key_verifies_es256_requests() {
+        let token = p256_jws(&es256(), &request_claims());
+        assert_eq!(
+            verify_request(&token, &p256_public_key(), "GET", PATH),
+            Ok(42)
+        );
+
+        let mut off_curve = p256_public_key();
+        off_curve[64] ^= 1;
+        assert_eq!(
+            verify_request(&token, &off_curve, "GET", PATH),
+            Err(RequestError::Key)
+        );
+    }
+
+    #[test]
+    fn algorithm_must_match_the_key_curve() {
+        let es256 = p256_jws(&es256(), &request_claims());
+        assert_eq!(verify(&es256), Err(RequestError::Token));
+
+        let es384 = jws(&key(1), &es384(), &request_claims());
+        assert_eq!(
+            verify_request(&es384, &p256_public_key(), "GET", PATH),
+            Err(RequestError::Token)
+        );
+    }
+
+    #[test]
+    fn key_curve_picks_the_only_algorithm() {
+        let (_, p384) = decoding_key(&public_key(&key(1))).unwrap();
+        assert_eq!(p384, Algorithm::ES384);
+        let (_, p256) = decoding_key(&p256_public_key()).unwrap();
+        assert_eq!(p256, Algorithm::ES256);
+    }
+
+    #[test]
     fn claims_must_be_present_and_strings() {
         for name in ["jti", "htm", "htu"] {
             let mut claims = request_claims();
             claims.as_object_mut().unwrap().remove(name);
             assert_eq!(
-                verify(&jws(&key(1), &es256(), &claims)),
+                verify(&jws(&key(1), &es384(), &claims)),
                 Err(RequestError::Token),
                 "{name}"
             );
@@ -494,7 +576,7 @@ mod tests {
             let mut claims = request_claims();
             claims[name] = value;
             assert_eq!(
-                verify(&jws(&key(1), &es256(), &claims)),
+                verify(&jws(&key(1), &es384(), &claims)),
                 Err(RequestError::Token),
                 "{name}"
             );
@@ -516,7 +598,7 @@ mod tests {
             let mut claims = request_claims();
             claims["jti"] = json!(jti);
             assert_eq!(
-                verify(&jws(&key(1), &es256(), &claims)),
+                verify(&jws(&key(1), &es384(), &claims)),
                 Err(RequestError::Counter),
                 "{jti:?}"
             );
@@ -534,7 +616,7 @@ mod tests {
             let mut claims = request_claims();
             claims["sub"] = sub.clone();
             assert_eq!(
-                claimed_device(&jws(&key(1), &es256(), &claims)),
+                claimed_device(&jws(&key(1), &es384(), &claims)),
                 Err(RequestError::Subject),
                 "{sub}"
             );
@@ -542,7 +624,7 @@ mod tests {
         let mut claims = request_claims();
         claims.as_object_mut().unwrap().remove("sub");
         assert_eq!(
-            claimed_device(&jws(&key(1), &es256(), &claims)),
+            claimed_device(&jws(&key(1), &es384(), &claims)),
             Err(RequestError::Subject)
         );
         assert_eq!(claimed_device("not a jwt"), Err(RequestError::Subject));
@@ -550,13 +632,13 @@ mod tests {
 
     #[test]
     fn claimed_device_does_not_check_the_signature() {
-        let token = jws(&key(2), &es256(), &request_claims());
+        let token = jws(&key(2), &es384(), &request_claims());
         assert_eq!(claimed_device(&token).unwrap(), "kitchen-sensor");
     }
 
     #[test]
     fn request_binding_is_checked() {
-        let token = jws(&key(1), &es256(), &request_claims());
+        let token = jws(&key(1), &es384(), &request_claims());
         let public = public_key(&key(1));
         assert_eq!(
             verify_request(&token, &public, "POST", PATH),
